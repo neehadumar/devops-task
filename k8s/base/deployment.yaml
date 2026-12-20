@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devops-task
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5          # how far back `kubectl rollout undo` can go
+  minReadySeconds: 5               # a new pod must stay Ready 5s before it counts
+  progressDeadlineSeconds: 120     # rollout marked failed if stuck >2 min
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1                  # bring one new pod up first...
+      maxUnavailable: 0            # ...never drop below desired capacity -> zero downtime
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: devops-task
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: devops-task
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: devops-task
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: devops-task
+      containers:
+        - name: app
+          image: devops-task              # tag set by kustomize `images:`
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: devops-task-config
+            - secretRef:
+                name: devops-task-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:                  # gives slow starts room without loosening liveness
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 15
+          readinessProbe:                # gates traffic: out of Service endpoints when failing
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:                 # restarts a wedged process; deliberately more tolerant
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            # Wait for kube-proxy / the ingress to drop this pod from endpoints
+            # before SIGTERM arrives, so no request is sent to a closing socket.
+            # Native sleep action (K8s >= 1.30) - distroless has no /bin/sleep.
+            preStop:
+              sleep:
+                seconds: 5
