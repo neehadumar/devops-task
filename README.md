@@ -320,6 +320,8 @@ Trivy runs from its pinned official image (`aquasec/trivy:0.65.0`), not a third-
 | `ECR_REPOSITORY` | repo variable | `devops-task` | `… output ecr_repository_name` |
 | `ENABLE_PRODUCTION_DEPLOY` | repo variable | `true` / unset | turn on once a production instance exists |
 
+**Until `AWS_ROLE_ARN` is set, Release runs only the CI gate.** The ECR push and both deploy stages show as skipped instead of failing, so `main` stays green before any AWS account exists. Setting the variables below turns them on, with no workflow change.
+
 Setup:
 
 ```bash
