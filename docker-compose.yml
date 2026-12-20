@@ -248,7 +248,7 @@ services:
   # ~5% of requests hit /error (requires ENABLE_FAULT_ENDPOINT=true).
   # ---------------------------------------------------------------------------
   loadgen:
-    image: curlimages/curl:8.11.1
+    image: curlimages/curl:8.24.0
     container_name: loadgen
     profiles: [demo]
     restart: unless-stopped
