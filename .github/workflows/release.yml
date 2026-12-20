@@ -1,9 +1,12 @@
 # Release: on every push to main
 #   1. re-run the full CI gate (reusable workflow)
-#   2. build a multi-arch image (amd64 + arm64), push to ECR with immutable
-#      tags <semver> and sha-<short>, attach SBOM + provenance, sign with Cosign
-#   3. deploy to staging via SSM -> smoke test -> auto-rollback on failure
-#   4. deploy the *same image* to production (gated by a GitHub Environment
+#   2. compute the version once: <MAJOR.MINOR from VERSION>.<run number>
+#   3. build a multi-arch image (amd64 + arm64) with tags <semver> and
+#      sha-<short>, attach SBOM + provenance, sign with Cosign, and push to:
+#        - GHCR (always; auth is the job's GITHUB_TOKEN)
+#        - ECR  (once the AWS side exists; immutable tags; feeds the deploys)
+#   4. deploy the ECR image to staging via SSM -> smoke test -> auto-rollback
+#   5. deploy the *same image* to production (gated by a GitHub Environment
 #      with required reviewers) -> smoke test -> auto-rollback
 #
 # Auth to AWS is GitHub OIDC -> IAM role. There are no AWS secrets in GitHub.
@@ -36,9 +39,131 @@ jobs:
       security-events: write
 
   # ---------------------------------------------------------------------------
+  # Semantic version = MAJOR.MINOR from the VERSION file + PATCH = run number.
+  # Bump VERSION (e.g. 0.2) in a PR for a minor/major release. Computed once so
+  # both registries always carry the same tags.
+  version:
+    name: Compute version
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      short_sha: ${{ steps.version.outputs.short_sha }}
+      created: ${{ steps.version.outputs.created }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          base="$(tr -d '[:space:]' < VERSION)"
+          [[ "$base" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must be MAJOR.MINOR"; exit 1; }
+          version="${base}.${GITHUB_RUN_NUMBER}"
+          {
+            echo "version=${version}"
+            echo "short_sha=${GITHUB_SHA::7}"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Release ${version} (sha-${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # GHCR needs no cloud account: the job's GITHUB_TOKEN can push to this repo's
+  # package. It runs on every release, so the registry, tagging, multi-arch,
+  # SBOM/provenance and signing steps are exercised even before AWS exists.
+  publish-ghcr:
+    name: Build multi-arch + push to GHCR
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io/<owner>/<repo>
+      id-token: write   # keyless Cosign signing
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Full image name
+        id: image
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"   # GHCR names must be lowercase
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Docker metadata (tags + OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.image }}
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=sha-${{ needs.version.outputs.short_sha }}
+
+      # GHCR tags are mutable (unlike ECR's here), so a workflow re-run simply
+      # republishes the same version from the same commit.
+      - name: Build and push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.version.outputs.version }}
+            COMMIT=${{ github.sha }}
+            CREATED=${{ needs.version.outputs.created }}
+            SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+          provenance: mode=max   # SLSA provenance attestation
+          sbom: true             # SPDX SBOM attestation
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign image (keyless, GitHub OIDC identity)
+        run: cosign sign --yes "${{ steps.image.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+      # Proves the signature is bound to this repository's workflow identity.
+      - name: Verify signature
+        run: |
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            "${{ steps.image.outputs.image }}@${{ steps.build.outputs.digest }}" > /dev/null
+          echo "Signature verified"
+
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### GHCR"
+            echo "| | |"; echo "|---|---|"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Tags | \`${{ needs.version.outputs.version }}\`, \`sha-${{ needs.version.outputs.short_sha }}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Signature | verified (Cosign keyless) |"
+            echo
+            echo "Platforms in the pushed index:"
+            echo '```'
+            docker buildx imagetools inspect "${IMAGE}@${DIGEST}" | grep -E '^(Name|MediaType|Digest):|Platform:'
+            echo '```'
+            echo "Pull: \`docker pull ${IMAGE}:${{ needs.version.outputs.version }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
   build-push:
     name: Build multi-arch + push to ECR
-    needs: ci
+    needs: version
     # Until the AWS side exists (terraform/global + repo variables), skip the
     # ECR and deploy stages instead of failing every push to main. The deploy
     # jobs need this one, so they are skipped with it.
@@ -49,24 +174,11 @@ jobs:
       contents: read
       id-token: write   # OIDC for AWS and for keyless Cosign signing
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ needs.version.outputs.version }}
       image: ${{ steps.image.outputs.image }}
       digest: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
-
-      # Semantic version = MAJOR.MINOR from the VERSION file + PATCH = run
-      # number. Bump VERSION (e.g. 0.2) in a PR for a minor/major release.
-      - name: Compute version and tags
-        id: version
-        run: |
-          base="$(tr -d '[:space:]' < VERSION)"
-          [[ "$base" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must be MAJOR.MINOR"; exit 1; }
-          version="${base}.${GITHUB_RUN_NUMBER}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          echo "### Release ${version} (sha-${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -87,7 +199,7 @@ jobs:
         id: existing
         run: |
           if digest="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
-                --image-ids imageTag="${{ steps.version.outputs.version }}" \
+                --image-ids imageTag="${{ needs.version.outputs.version }}" \
                 --query 'imageDetails[0].imageDigest' --output text 2>/dev/null)"; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "digest=${digest}" >> "$GITHUB_OUTPUT"
@@ -103,8 +215,8 @@ jobs:
         with:
           images: ${{ steps.image.outputs.image }}
           tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=sha-${{ steps.version.outputs.short_sha }}
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=sha-${{ needs.version.outputs.short_sha }}
 
       # No QEMU needed: the Dockerfile cross-compiles with GOOS/GOARCH on the
       # native builder, and the final stage has no RUN steps.
@@ -119,9 +231,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ steps.version.outputs.version }}
+            VERSION=${{ needs.version.outputs.version }}
             COMMIT=${{ github.sha }}
-            CREATED=${{ steps.version.outputs.created }}
+            CREATED=${{ needs.version.outputs.created }}
             SOURCE=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=release
           cache-to: type=gha,scope=release,mode=max
@@ -140,7 +252,7 @@ jobs:
           {
             echo "| | |"; echo "|---|---|"
             echo "| Image | \`${{ steps.image.outputs.image }}\` |"
-            echo "| Tags | \`${{ steps.version.outputs.version }}\`, \`sha-${{ steps.version.outputs.short_sha }}\` |"
+            echo "| Tags | \`${{ needs.version.outputs.version }}\`, \`sha-${{ needs.version.outputs.short_sha }}\` |"
             echo "| Digest | \`${{ steps.build.outputs.digest || steps.existing.outputs.digest }}\` |"
             echo "| Platforms | linux/amd64, linux/arm64 |"
           } >> "$GITHUB_STEP_SUMMARY"

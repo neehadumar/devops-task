@@ -303,9 +303,17 @@ Trivy runs from its pinned official image (`aquasec/trivy:0.65.0`), not a third-
 
 1. **Same CI gate**: `ci.yml` is called as a reusable workflow, so the release path can't skip a check.
 2. **Build multi-arch** `linux/amd64,linux/arm64` with Buildx and the `type=gha` layer cache.
-3. **Tags**: `MAJOR.MINOR.RUN_NUMBER` (e.g. `0.1.42`, with MAJOR.MINOR taken from the `VERSION` file) **and** `sha-<7 chars>`. There is no `latest`. ECR tags are **immutable**, so a version always points at the same bytes. Re-running a workflow reuses the existing image instead of failing on push.
-4. **Push to Amazon ECR** using **GitHub OIDC**. The workflow assumes an IAM role scoped to this repo's `main` branch and its `staging`/`production` environments. Pull requests, including from forks, cannot assume it.
-5. **Supply chain**: SBOM and SLSA provenance attestations (`sbom: true`, `provenance: mode=max`) and **keyless Cosign signing** of the image digest.
+3. **Tags**: `MAJOR.MINOR.RUN_NUMBER` (e.g. `0.1.42`, with MAJOR.MINOR taken from the `VERSION` file) **and** `sha-<7 chars>`, computed once in a `version` job so both registries carry identical tags. There is no `latest`. ECR tags are **immutable**, so a version always points at the same bytes. Re-running a workflow reuses the existing image instead of failing on push.
+4. **Push to two registries**:
+   - **GHCR** (`ghcr.io/neehadumar/devops-task`) on every release, authenticated with the job's short-lived `GITHUB_TOKEN`. It needs no cloud account, so the build, tagging, attestation and signing path is exercised and publicly verifiable even without AWS.
+   - **Amazon ECR** using **GitHub OIDC**, once the AWS side exists. The workflow assumes an IAM role scoped to this repo's `main` branch and its `staging`/`production` environments. Pull requests, including from forks, cannot assume it. ECR is the registry the EC2 deploys pull from.
+5. **Supply chain**: SBOM and SLSA provenance attestations (`sbom: true`, `provenance: mode=max`) and **keyless Cosign signing** of the image digest. The GHCR job also runs `cosign verify` against this repository's workflow identity, so a bad signature fails the release. Anyone can check it:
+
+   ```bash
+   cosign verify ghcr.io/neehadumar/devops-task:<version> \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     --certificate-identity-regexp '^https://github.com/neehadumar/devops-task/'
+   ```
 6. **Deploy to staging** via SSM Run Command → host-side health gate → external smoke test (`/health`, `/` reports the expected version, `/metrics`) → **automatic rollback** on failure (see [rollback](#deployment--rollback-strategy)).
 7. **Deploy the same digest to production**. This is gated by the `production` GitHub Environment with required reviewers, and enabled only when `ENABLE_PRODUCTION_DEPLOY=true`.
 
@@ -313,7 +321,7 @@ Trivy runs from its pinned official image (`aquasec/trivy:0.65.0`), not a third-
 
 ### Secrets and variables
 
-**No secrets are stored in GitHub.** OIDC replaces AWS access keys. Everything required is a non-sensitive **variable**:
+**No secrets are stored in GitHub.** OIDC replaces AWS access keys, and the GHCR push uses the built-in, per-job `GITHUB_TOKEN` (`packages: write`). Everything else required is a non-sensitive **variable**:
 
 | Name | Scope | Example | Source |
 |---|---|---|---|
@@ -322,7 +330,7 @@ Trivy runs from its pinned official image (`aquasec/trivy:0.65.0`), not a third-
 | `ECR_REPOSITORY` | repo variable | `devops-task` | `… output ecr_repository_name` |
 | `ENABLE_PRODUCTION_DEPLOY` | repo variable | `true` / unset | turn on once a production instance exists |
 
-**Until `AWS_ROLE_ARN` is set, Release runs only the CI gate.** The ECR push and both deploy stages show as skipped instead of failing, so `main` stays green before any AWS account exists. Setting the variables below turns them on, with no workflow change.
+**Until `AWS_ROLE_ARN` is set, Release runs the CI gate and the GHCR publish only.** The ECR push and both deploy stages show as skipped instead of failing, so `main` stays green before any AWS account exists. Setting the variables below turns them on, with no workflow change.
 
 Setup:
 
