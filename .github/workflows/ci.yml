@@ -1,0 +1,225 @@
+# CI - runs on every pull request and is reused (workflow_call) by the release
+# pipeline, so nothing reaches the registry without passing the same gates.
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.5"
+  IMAGE: devops-task:ci
+  TRIVY_IMAGE: aquasec/trivy:0.65.0
+
+jobs:
+  # ---------------------------------------------------------------------------
+  go:
+    name: Go - lint, test, coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files need gofmt:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.5.0
+
+      - name: govulncheck (known vulns in code paths actually called)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+      - name: Unit tests (race detector + coverage)
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage report and gate
+        env:
+          MIN_COVERAGE: "80"
+        run: |
+          go tool cover -func=coverage.out | tee coverage.txt
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ {sub(/%/,"",$3); print $3}')"
+          {
+            echo "### Test coverage: ${total}%"
+            echo '```'; cat coverage.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # cmd/server is mostly main() wiring; gate on the library packages.
+          pkgs="$(go test -cover ./internal/... | awk '{for(i=1;i<=NF;i++) if($i ~ /%$/){sub(/%/,"",$i); print $i}}')"
+          for p in $pkgs; do
+            awk -v p="$p" -v m="$MIN_COVERAGE" 'BEGIN { if (p+0 < m+0) { print "::error::package coverage " p "% < " m "%"; exit 1 } }'
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  lint-files:
+    name: Lint - Dockerfile, shell, YAML
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: shellcheck
+        # Preinstalled on GitHub's Ubuntu runners.
+        run: |
+          shellcheck --version
+          shellcheck scripts/*.sh terraform/app/files/deploy-app.sh
+
+      - name: yamllint
+        run: |
+          pipx install yamllint==1.37.1
+          yamllint -c .yamllint.yml .
+
+  # ---------------------------------------------------------------------------
+  validate-config:
+    name: Validate - compose, Prometheus, Alertmanager, Loki, Alloy, K8s
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker compose config
+        run: |
+          mkdir -p secrets && echo "https://hooks.slack.com/services/CI/DUMMY/VALUE" > secrets/slack_webhook_url
+          GRAFANA_ADMIN_PASSWORD=ci docker compose --profile monitoring --profile demo config --quiet
+
+      - name: promtool - config and alert rules
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3.5.0 check rules /etc/prometheus/rules/alerts.yml
+
+      - name: amtool - Alertmanager config
+        run: |
+          docker run --rm --entrypoint amtool -v "$PWD/observability/alertmanager:/etc/alertmanager:ro" \
+            -v "$PWD/secrets:/run/secrets:ro" \
+            prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
+
+      - name: Loki - verify config
+        run: |
+          docker run --rm -v "$PWD/observability/loki:/etc/loki:ro" \
+            grafana/loki:3.5.3 -config.file=/etc/loki/loki-config.yml -verify-config
+
+      - name: Alloy - syntax check
+        run: |
+          docker run --rm -v "$PWD/observability/alloy:/etc/alloy:ro" \
+            grafana/alloy:v1.10.1 fmt /etc/alloy/config.alloy > /dev/null
+
+      - name: Grafana dashboards are valid JSON
+        run: for f in observability/grafana/dashboards/*.json; do jq -e '.uid and .panels' "$f" > /dev/null; done
+
+      - name: Kubernetes - kustomize build + kubeconform
+        run: |
+          cp k8s/overlays/local/secrets.env.example k8s/overlays/local/secrets.env
+          kubectl kustomize k8s/overlays/local > rendered.yaml
+          docker run --rm -v "$PWD:/w:ro" ghcr.io/yannh/kubeconform:v0.7.0 \
+            -strict -summary -kubernetes-version 1.33.0 /w/rendered.yaml
+
+  # ---------------------------------------------------------------------------
+  terraform:
+    name: Terraform - fmt and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.4
+      - run: terraform fmt -check -recursive -diff terraform
+      - name: validate each stack (no backend, no credentials needed)
+        run: |
+          for d in terraform/bootstrap terraform/global terraform/app; do
+            echo "::group::$d"
+            terraform -chdir="$d" init -backend=false -input=false
+            terraform -chdir="$d" validate
+            echo "::endgroup::"
+          done
+
+  # ---------------------------------------------------------------------------
+  image:
+    name: Build image + Trivy scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write   # upload SARIF to the Security tab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (single arch, loaded locally for scanning)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            VERSION=ci-${{ github.sha }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=ci
+          cache-to: type=gha,scope=ci,mode=max
+
+      - name: Image size
+        run: |
+          docker image ls "${IMAGE}" --format '{{.Repository}}:{{.Tag}} {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the built image
+        run: |
+          docker run -d --name smoke -p 8080:8080 "${IMAGE}"
+          for i in $(seq 1 20); do curl -fsS localhost:8080/health && break; sleep 1; done
+          curl -fsS localhost:8080/ | jq -e '.status == "running"'
+          curl -fsS localhost:8080/metrics | grep -q '^http_requests_total'
+          docker inspect --format '{{.State.Health.Status}} user={{.Config.User}}' smoke
+          docker rm -f smoke
+
+      # Trivy is run from its pinned official image rather than a third-party
+      # action, so a compromised action tag can't run code in this job.
+      - name: Trivy - report (all severities, SARIF)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            "${TRIVY_IMAGE}" image --quiet --format sarif --output /out/trivy.sarif "${IMAGE}"
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('trivy.sarif') != ''
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+      - name: Trivy - gate (fail on CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/.trivyignore:ro" \
+            "${TRIVY_IMAGE}" image --quiet --severity CRITICAL --exit-code 1 \
+            --ignorefile /.trivyignore --format table "${IMAGE}"
