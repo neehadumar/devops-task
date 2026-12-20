@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Local k3d overlay.
+resources:
+  - ../../base
+
+configMapGenerator:
+  - name: devops-task-config
+    behavior: merge
+    literals:
+      - APP_ENV=local-k8s
+
+# Secrets are generated from a git-ignored file that each developer creates
+# from secrets.env.example. Nothing sensitive is ever committed.
+# In production (EKS) this is replaced by External Secrets Operator pulling
+# from AWS Secrets Manager - see README.
+secretGenerator:
+  - name: devops-task-secrets
+    envs:
+      - secrets.env
+
+images:
+  - name: devops-task
+    newName: devops-task
+    newTag: 0.1.0

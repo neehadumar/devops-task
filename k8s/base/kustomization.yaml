@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: devops-task
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: devops-task
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - pdb.yaml
+
+# Non-sensitive config. The generated name gets a content hash suffix, so a
+# config change rolls the Deployment automatically.
+configMapGenerator:
+  - name: devops-task-config
+    literals:
+      - PORT=8080
+      - LOG_LEVEL=info
+      - APP_ENV=kubernetes
+      - SHUTDOWN_TIMEOUT=20s
+
+images:
+  - name: devops-task
+    newName: devops-task
+    newTag: 0.1.0
