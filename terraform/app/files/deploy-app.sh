@@ -25,7 +25,7 @@ readonly HEALTH_TIMEOUT_S=40
 
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-read_tag() { [[ -f "$1" ]] && cat "$1" || true; }
+read_tag() { if [[ -f "$1" ]]; then cat "$1"; fi; }
 
 ecr_login() {
   aws ecr get-login-password --region "${AWS_REGION}" \
