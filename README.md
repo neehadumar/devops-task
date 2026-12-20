@@ -260,7 +260,7 @@ There are 23 test functions (29 cases including subtests). They cover every endp
 | Requirement | How |
 |---|---|
 | Multi-stage, minimal | `golang:1.27.5-alpine` builds a static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`). The final image is `gcr.io/distroless/static-debian12:nonroot`: no shell, no package manager. |
-| **Final image size** | **≈ 9 MB** <!-- TODO(Neehad): replace with the number printed by `make build` --> |
+| **Final image size** | **≈ 10 MB unpacked, 3.6 MB compressed** (the download from the registry): a 6.9 MB static binary on the ~3 MB distroless base. Docker 29's containerd image store shows ~16 MB "disk usage" in `docker image ls`, because it counts both the compressed layers and the unpacked copy; `docker image ls --tree` shows both columns. |
 | Pinned base | Both stages are pinned by tag **and** multi-arch digest (`golang:1.27.5-alpine@sha256:…`, `distroless/static-debian12:nonroot@sha256:…`). `:nonroot` is a moving tag, so the digest is what makes the build reproducible. Dependabot bumps tag and digest together weekly. See [Pinning images](#pinning-images-by-digest). |
 | Non-root | `USER 65532:65532`. Compose also sets `read_only`, `cap_drop: ALL` and `no-new-privileges`. |
 | HEALTHCHECK | `CMD ["/server","-healthcheck"]`. Distroless has no curl, so the binary probes its own `/health`. |
@@ -454,10 +454,56 @@ kubectl -n devops-task rollout undo deployment/devops-task
 kubectl -n devops-task rollout status deployment/devops-task
 ```
 
-<!-- TODO(Neehad): paste the real output of `make k8s-demo` here -->
+Output of `make k8s-demo` on a 3-node k3d cluster (repeated "Waiting for deployment" lines collapsed; full log in [`docs/k8s-demo.txt`](docs/k8s-demo.txt)). **No request failed during either the update or the rollback**: `maxUnavailable: 0` and the readiness probe keep two ready pods behind the Service the whole time.
+
 ```text
-(paste output - the key lines are "Requests during rolling update: N OK, 0 failed"
- and "Requests during rollback: N OK, 0 failed")
+./scripts/k8s-rollout-demo.sh
+
+>>> Current state
+NAME                          READY   UP-TO-DATE   AVAILABLE   AGE   CONTAINERS   IMAGES              SELECTOR
+deployment.apps/devops-task   2/2     2            2           99s   app          devops-task:0.1.0   app.kubernetes.io/name=devops-task
+
+NAME                               READY   STATUS    RESTARTS   AGE   IP          NODE                      NOMINATED NODE   READINESS GATES
+pod/devops-task-5884ff774b-l8hl7   1/1     Running   0          99s   10.42.1.3   k3d-devops-task-agent-1   <none>           <none>
+pod/devops-task-5884ff774b-r8r7g   1/1     Running   0          99s   10.42.0.4   k3d-devops-task-agent-0   <none>           <none>
+
+NAME                                              REFERENCE                TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/devops-task   Deployment/devops-task   cpu: 2%/70%   2         6         2          99s
+{"message":"Hello from DevOps Task!","status":"running","version":"0.1.0"}
+
+
+>>> Rolling update to devops-task:0.2.0
+deployment.apps/devops-task image updated
+deployment.apps/devops-task annotated
+Waiting for deployment "devops-task" rollout to finish: 0 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task" rollout to finish: 1 old replicas are pending termination...
+deployment "devops-task" successfully rolled out
+Requests during rolling update: 232 OK, 0 failed
+{"message":"Hello from DevOps Task!","status":"running","version":"0.2.0"}
+
+
+>>> Rollout history
+deployment.apps/devops-task 
+REVISION  CHANGE-CAUSE
+1         initial deploy 0.1.0
+2         upgrade to 0.2.0
+
+
+>>> Rolling back with kubectl rollout undo
+deployment.apps/devops-task rolled back
+Waiting for deployment "devops-task" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task" rollout to finish: 1 old replicas are pending termination...
+deployment "devops-task" successfully rolled out
+Requests during rollback: 238 OK, 0 failed
+{"message":"Hello from DevOps Task!","status":"running","version":"0.1.0"}
+
+
+>>> Final state
+NAME                           READY   STATUS        RESTARTS   AGE   IP          NODE                       NOMINATED NODE   READINESS GATES
+devops-task-5884ff774b-5wqs7   1/1     Running       0          18s   10.42.0.6   k3d-devops-task-agent-0    <none>           <none>
+devops-task-5884ff774b-qqkbn   1/1     Running       0          10s   10.42.1.6   k3d-devops-task-agent-1    <none>           <none>
+devops-task-674d5dcff-p9zvl    1/1     Terminating   0          35s   10.42.2.6   k3d-devops-task-server-0   <none>           <none>
 ```
 
 ### How this changes for production on EKS
@@ -485,7 +531,7 @@ Six mandatory components plus Alertmanager, all in `docker-compose.yml` under th
 | Prometheus | `prom/prometheus:v3.5.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
 | Alertmanager (bonus) | `prom/alertmanager:v0.28.1` | groups, inhibits and routes alerts to Slack |
 | Node Exporter | `prom/node-exporter:v1.9.1` | host CPU, memory, disk, network |
-| cAdvisor | `gcr.io/cadvisor/cadvisor:v0.52.1` | per-container CPU, memory, limits, network |
+| cAdvisor | `ghcr.io/google/cadvisor:v0.61.1` | per-container CPU, memory, limits, network |
 | Loki | `grafana/loki:3.5.3` | log storage (TSDB, schema v13) |
 | Grafana Alloy | `grafana/alloy:v1.10.1` | Docker service discovery → tail logs → parse → Loki |
 | Grafana | `grafana/grafana:12.1.1` | dashboards and Explore |
@@ -530,11 +576,14 @@ Datasources (`observability/grafana/provisioning/datasources`) have fixed UIDs. 
 | **Host – Node Exporter** | CPU busy, memory used, root disk, load per core, cores, uptime · CPU by mode · memory (used, cache, available, swap) · load average · usage per filesystem (bar gauge at 80/90%) · free space · disk I/O · network traffic, errors and drops |
 | **Containers – cAdvisor** | CPU (cores) · **CPU % of limit** · memory working set · **memory % of configured limit** (time series and current bar gauge) · network I/O · container logs (Loki) |
 
-<!-- TODO(Neehad): take screenshots after `make up` has run for ~10 min (and `make spike` once) -->
+Taken after `make up` had run for ~10 minutes, with `make spike` fired once (the 5xx jump to ~50% at 02:13):
+
 | | |
 |---|---|
 | Application | ![Application dashboard](docs/screenshots/dashboard-application.png) |
+| Application – logs panel during the spike | ![Application logs panel](docs/screenshots/dashboard-application-logs.png) |
 | Host | ![Host dashboard](docs/screenshots/dashboard-host.png) |
+| Host – disk and network | ![Host dashboard, disk and network rows](docs/screenshots/dashboard-host-disk-network.png) |
 | Containers | ![Containers dashboard](docs/screenshots/dashboard-containers.png) |
 
 ### Alerting rules and thresholds
@@ -636,7 +685,7 @@ A warning (exit 1) is listed in `SuccessExitStatus`. A critical (exit 2) marks t
 
 | Decision | Choice | Trade-off / reasoning |
 |---|---|---|
-| Language | **Go** | Static binary → ~9 MB distroless image, fast startup, trivial cross-compiling, and a standard library that covers HTTP, JSON logging (`slog`) and graceful shutdown. Python or Node would mean a 60–150 MB image carrying a runtime that has its own CVEs. |
+| Language | **Go** | Static binary → ~10 MB distroless image (3.6 MB compressed), fast startup, trivial cross-compiling, and a standard library that covers HTTP, JSON logging (`slog`) and graceful shutdown. Python or Node would mean a 60–150 MB image carrying a runtime that has its own CVEs. |
 | Metrics library | **Own ~300-line exposition package** instead of `prometheus/client_golang` | The module has **zero third-party dependencies**: nothing for Trivy or govulncheck to flag, and no supply-chain risk. The text format is simple and fully unit-tested (cumulative buckets, escaping, concurrency). The cost is no automatic process/GC collectors. Swapping to `client_golang` is a change confined to one package; I'd do that once the service grows. |
 | Final image | **distroless/static** vs Alpine | Distroless has no shell, no package manager and a smaller CVE surface, and the `:nonroot` user is built in. Downside: no shell for `docker exec` debugging. Mitigated with `kubectl debug` or ephemeral containers, and the binary's `-healthcheck` mode replaces curl. Alpine would add ~5 MB, a shell and apk; musl isn't a concern since the binary is static either way. |
 | Deploy target | **EC2 + Docker** (as asked) vs ECS vs EKS | EC2: cheapest, Free Tier, full control, but **I** own OS patching and a single instance has a short blip on deploy. **ECS Fargate** would be my real production pick for one stateless service: rolling and blue/green deploys with an ALB, no servers, about 2–3× the cost of a micro instance. **EKS** pays off with many services and a platform team (~$73/month for the control plane before any nodes). |
@@ -729,8 +778,21 @@ Approximate on-demand prices in **ap-southeast-1 (Singapore)**, 730 h/month, exc
 
 ## Use of AI tools
 
-<!-- TODO(Neehad): rewrite this in your own words - it must reflect what you actually did. -->
-I used Claude (Anthropic) as a pair programmer. It helped scaffold files, generate the Grafana dashboard JSON and draft this README. I made the design decisions (Go with no third-party dependencies, k3d, SSM instead of SSH, immutable tags, the label strategy), reviewed every file, ran the tests, linters and the stack myself, and fixed what didn't work. I can explain and defend every part of this submission.
+I used AI assistants throughout, mainly Claude (Anthropic) as a pair programmer.
+
+- **What the AI did:** scaffolded files, generated the Grafana dashboard JSON, drafted most of this README, and read CI logs and runtime errors with me to find root causes.
+- **What I did:** made the design decisions (Go with no third-party dependencies, k3d, SSM instead of SSH, immutable tags, the log label strategy), ran everything myself (CI, `make up`, the dashboards, `make k8s-up` and `make k8s-demo`), and committed and merged every change through a pull request.
+
+**Running it mattered more than reviewing it.** Lint and CI were green, but running the stack exposed four bugs that no static check caught. Each is fixed in its own commit:
+
+- cAdvisor v0.52 dropped every container on Docker 29's containerd image store, leaving the Containers dashboard empty. Fixed by moving to v0.61.1.
+- Node Exporter treated Colima's virtiofs share of my home folder as a 58 TB disk and fired the disk alerts. Fixed by excluding host-share and read-only filesystem types.
+- The k8s overlay generated the Secret outside the app's namespace, so the pods failed with "secret not found". kubeconform validates schemas, not references.
+- The rollout demo script used a Bash 4.4 option and failed on macOS's Bash 3.2.
+
+CI also broke once Go 1.27 was in use: golangci-lint v2.5 and govulncheck v1.1.4 were built for older Go versions and crashed.
+
+AI suggestions weren't always right. One assistant's CI patch fixed the lint crash but missed a second failing job (shellcheck). An early suggestion to skip AWS didn't match the brief's evidence requirements. I checked each suggestion against the logs and the brief before accepting it, and I can explain every part of this submission.
 
 ---
 

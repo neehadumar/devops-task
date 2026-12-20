@@ -126,7 +126,11 @@ services:
       - --path.sysfs=/host/sys
       - --path.rootfs=/rootfs
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
-      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|nsfs|overlay|proc|pstore|securityfs|sysfs|tmpfs|tracefs)$$
+      # Pseudo filesystems, plus read-only images (iso9660, squashfs) and
+      # host shares (virtiofs, 9p, fuse.*): Colima/Lima and Docker Desktop
+      # mount the Mac's home folder into the VM, which otherwise shows up as a
+      # bogus multi-TB "disk" and fires the disk alerts.
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|nsfs|overlay|proc|pstore|securityfs|sysfs|tmpfs|tracefs|iso9660|squashfs|virtiofs|9p|fuse\..+)$$
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
@@ -140,7 +144,7 @@ services:
 
   cadvisor:
     <<: *hardening
-    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    image: ghcr.io/google/cadvisor:v0.61.1
     container_name: cadvisor
     profiles: [monitoring]
     # cAdvisor reads cgroup stats for every container and the Docker engine's
