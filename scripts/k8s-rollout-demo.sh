@@ -9,7 +9,10 @@
 # Paste the output into README "Rolling update and rollback".
 
 set -euo pipefail
-shopt -s inherit_errexit
+# This script runs on the developer's machine, and macOS still ships Bash 3.2,
+# which has no inherit_errexit (Bash 4.4+). Enable it where available; nothing
+# here depends on it, since every $(...) either cannot fail or ends in || true.
+shopt -s inherit_errexit 2>/dev/null || true
 
 readonly NS="devops-task"
 readonly DEPLOY="deployment/devops-task"
