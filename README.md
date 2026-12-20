@@ -485,7 +485,7 @@ Six mandatory components plus Alertmanager, all in `docker-compose.yml` under th
 | Prometheus | `prom/prometheus:v3.5.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
 | Alertmanager (bonus) | `prom/alertmanager:v0.28.1` | groups, inhibits and routes alerts to Slack |
 | Node Exporter | `prom/node-exporter:v1.9.1` | host CPU, memory, disk, network |
-| cAdvisor | `gcr.io/cadvisor/cadvisor:v0.52.1` | per-container CPU, memory, limits, network |
+| cAdvisor | `ghcr.io/google/cadvisor:v0.61.1` | per-container CPU, memory, limits, network |
 | Loki | `grafana/loki:3.5.3` | log storage (TSDB, schema v13) |
 | Grafana Alloy | `grafana/alloy:v1.10.1` | Docker service discovery → tail logs → parse → Loki |
 | Grafana | `grafana/grafana:12.1.1` | dashboards and Explore |
