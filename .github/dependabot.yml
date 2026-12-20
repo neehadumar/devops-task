@@ -1,0 +1,19 @@
+# Keeps pinned versions current: Go modules, base images, Compose images and
+# GitHub Actions each get a weekly PR that runs through the full CI gate.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: terraform
+    directories: [/terraform/bootstrap, /terraform/global, /terraform/app]
+    schedule: {interval: weekly}

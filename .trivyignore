@@ -1,0 +1,4 @@
+# Accepted vulnerabilities, one CVE ID per line, each with a reason and an
+# expiry date. The CI gate fails on any CRITICAL not listed here.
+# Example:
+# CVE-2099-12345   # not reachable: affects net/smtp which we don't use. Review by 2027-01-31
