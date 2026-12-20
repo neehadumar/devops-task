@@ -46,7 +46,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.5.0
+          version: v2.16.0
 
       - name: govulncheck (known vulns in code paths actually called)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
