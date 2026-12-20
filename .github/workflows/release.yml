@@ -39,6 +39,10 @@ jobs:
   build-push:
     name: Build multi-arch + push to ECR
     needs: ci
+    # Until the AWS side exists (terraform/global + repo variables), skip the
+    # ECR and deploy stages instead of failing every push to main. The deploy
+    # jobs need this one, so they are skipped with it.
+    if: vars.AWS_ROLE_ARN != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
