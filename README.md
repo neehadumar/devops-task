@@ -259,9 +259,9 @@ There are 23 test functions (29 cases including subtests). They cover every endp
 
 | Requirement | How |
 |---|---|
-| Multi-stage, minimal | `golang:1.27.5-alpine` builds a static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`). The final image is `gcr.io/distroless/static-debian12:nonroot`: no shell, no package manager. |
-| **Final image size** | **≈ 10 MB unpacked, 3.6 MB compressed** (the download from the registry): a 6.9 MB static binary on the ~3 MB distroless base. Docker 29's containerd image store shows ~16 MB "disk usage" in `docker image ls`, because it counts both the compressed layers and the unpacked copy; `docker image ls --tree` shows both columns. |
-| Pinned base | Both stages are pinned by tag **and** multi-arch digest (`golang:1.27.5-alpine@sha256:…`, `distroless/static-debian12:nonroot@sha256:…`). `:nonroot` is a moving tag, so the digest is what makes the build reproducible. Dependabot bumps tag and digest together weekly. See [Pinning images](#pinning-images-by-digest). |
+| Multi-stage, minimal | `golang:1.27.5-alpine` builds a static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`). The final image is `gcr.io/distroless/static-debian13:nonroot`: no shell, no package manager. |
+| **Final image size** | **≈ 10 MB unpacked, 3.7 MB compressed** (the download from the registry): a 6.9 MB static binary on the ~3 MB distroless base. Docker 29's containerd image store shows ~16 MB "disk usage" in `docker image ls`, because it counts both the compressed layers and the unpacked copy; `docker image ls --tree` shows both columns. |
+| Pinned base | Both stages are pinned by tag **and** multi-arch digest (`golang:1.27.5-alpine@sha256:…`, `distroless/static-debian13:nonroot@sha256:…`). `:nonroot` is a moving tag, so the digest is what makes the build reproducible. Dependabot bumps tag and digest together weekly. See [Pinning images](#pinning-images-by-digest). |
 | Non-root | `USER 65532:65532`. Compose also sets `read_only`, `cap_drop: ALL` and `no-new-privileges`. |
 | HEALTHCHECK | `CMD ["/server","-healthcheck"]`. Distroless has no curl, so the binary probes its own `/health`. |
 | OCI labels | title, description, version, revision, created, source, licenses, authors. CI also adds labels via `docker/metadata-action`. |
@@ -275,7 +275,7 @@ Both `FROM` lines carry the digest of the multi-arch image index, so amd64 and a
 
 ```bash
 docker buildx imagetools inspect golang:1.27.5-alpine --format '{{json .Manifest.Digest}}'
-docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot --format '{{json .Manifest.Digest}}'
+docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot --format '{{json .Manifest.Digest}}'
 # then replace the @sha256:... part of the matching FROM line in the Dockerfile
 ```
 
@@ -708,7 +708,7 @@ A warning (exit 1) is listed in `SuccessExitStatus`. A critical (exit 2) marks t
 
 | Decision | Choice | Trade-off / reasoning |
 |---|---|---|
-| Language | **Go** | Static binary → ~10 MB distroless image (3.6 MB compressed), fast startup, trivial cross-compiling, and a standard library that covers HTTP, JSON logging (`slog`) and graceful shutdown. Python or Node would mean a 60–150 MB image carrying a runtime that has its own CVEs. |
+| Language | **Go** | Static binary → ~10 MB distroless image (3.7 MB compressed), fast startup, trivial cross-compiling, and a standard library that covers HTTP, JSON logging (`slog`) and graceful shutdown. Python or Node would mean a 60–150 MB image carrying a runtime that has its own CVEs. |
 | Metrics library | **Own ~300-line exposition package** instead of `prometheus/client_golang` | The module has **zero third-party dependencies**: nothing for Trivy or govulncheck to flag, and no supply-chain risk. The text format is simple and fully unit-tested (cumulative buckets, escaping, concurrency). The cost is no automatic process/GC collectors. Swapping to `client_golang` is a change confined to one package; I'd do that once the service grows. |
 | Final image | **distroless/static** vs Alpine | Distroless has no shell, no package manager and a smaller CVE surface, and the `:nonroot` user is built in. Downside: no shell for `docker exec` debugging. Mitigated with `kubectl debug` or ephemeral containers, and the binary's `-healthcheck` mode replaces curl. Alpine would add ~5 MB, a shell and apk; musl isn't a concern since the binary is static either way. |
 | Deploy target | **EC2 + Docker** (as asked) vs ECS vs EKS | EC2: cheapest, Free Tier, full control, but **I** own OS patching and a single instance has a short blip on deploy. **ECS Fargate** would be my real production pick for one stateless service: rolling and blue/green deploys with an ALB, no servers, about 2–3× the cost of a micro instance. **EKS** pays off with many services and a platform team (~$73/month for the control plane before any nodes). |
