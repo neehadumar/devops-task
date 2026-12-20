@@ -1,0 +1,9 @@
+environment           = "production"
+instance_type         = "t3.small"
+architecture          = "x86_64"
+log_level             = "info"
+log_retention_days    = 30
+container_memory      = "512m"
+root_volume_size_gb   = 30
+enable_auto_recovery  = true
+allowed_ingress_cidrs = ["0.0.0.0/0"]

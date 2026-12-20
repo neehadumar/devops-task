@@ -1,0 +1,3 @@
+bucket = "CHANGE-ME-devops-task-tfstate"   # output of terraform/bootstrap
+key    = "devops-task/app/staging/terraform.tfstate"
+region = "ap-southeast-1"
