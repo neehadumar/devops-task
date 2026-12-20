@@ -778,8 +778,21 @@ Approximate on-demand prices in **ap-southeast-1 (Singapore)**, 730 h/month, exc
 
 ## Use of AI tools
 
-<!-- TODO(Neehad): rewrite this in your own words - it must reflect what you actually did. -->
-I used Claude (Anthropic) as a pair programmer. It helped scaffold files, generate the Grafana dashboard JSON and draft this README. I made the design decisions (Go with no third-party dependencies, k3d, SSM instead of SSH, immutable tags, the label strategy), reviewed every file, ran the tests, linters and the stack myself, and fixed what didn't work. I can explain and defend every part of this submission.
+I used AI assistants throughout, mainly Claude (Anthropic) as a pair programmer.
+
+- **What the AI did:** scaffolded files, generated the Grafana dashboard JSON, drafted most of this README, and read CI logs and runtime errors with me to find root causes.
+- **What I did:** made the design decisions (Go with no third-party dependencies, k3d, SSM instead of SSH, immutable tags, the log label strategy), ran everything myself (CI, `make up`, the dashboards, `make k8s-up` and `make k8s-demo`), and committed and merged every change through a pull request.
+
+**Running it mattered more than reviewing it.** Lint and CI were green, but running the stack exposed four bugs that no static check caught. Each is fixed in its own commit:
+
+- cAdvisor v0.52 dropped every container on Docker 29's containerd image store, leaving the Containers dashboard empty. Fixed by moving to v0.61.1.
+- Node Exporter treated Colima's virtiofs share of my home folder as a 58 TB disk and fired the disk alerts. Fixed by excluding host-share and read-only filesystem types.
+- The k8s overlay generated the Secret outside the app's namespace, so the pods failed with "secret not found". kubeconform validates schemas, not references.
+- The rollout demo script used a Bash 4.4 option and failed on macOS's Bash 3.2.
+
+CI also broke once Go 1.27 was in use: golangci-lint v2.5 and govulncheck v1.1.4 were built for older Go versions and crashed.
+
+AI suggestions weren't always right. One assistant's CI patch fixed the lint crash but missed a second failing job (shellcheck). An early suggestion to skip AWS didn't match the brief's evidence requirements. I checked each suggestion against the logs and the brief before accepting it, and I can explain every part of this submission.
 
 ---
 
