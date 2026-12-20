@@ -1,0 +1,50 @@
+# Alertmanager routes every alert to Slack. The webhook URL is never stored in
+# the repo: it is mounted as a Docker secret from ./secrets/slack_webhook_url
+# (git-ignored) and read via `api_url_file`.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: slack-warnings
+  group_by: [alertname, severity]
+  group_wait: 30s       # batch alerts that fire together into one message
+  group_interval: 5m
+  repeat_interval: 4h   # re-notify on unresolved alerts without spamming
+  routes:
+    - matchers: [severity="critical"]
+      receiver: slack-critical
+      repeat_interval: 1h
+
+inhibit_rules:
+  # If the app is down, don't also send "high error rate" / "high latency".
+  - source_matchers: [alertname="AppInstanceDown"]
+    target_matchers: [alertname=~"AppHighErrorRate|AppHighLatencyP95"]
+  # Critical disk alert supersedes the warning for the same mountpoint.
+  - source_matchers: [alertname="HostDiskUsageCritical"]
+    target_matchers: [alertname="HostDiskUsageHigh"]
+    equal: [instance, mountpoint]
+
+receivers:
+  - name: slack-critical
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook_url
+        channel: "#alerts"
+        send_resolved: true
+        title: ':rotating_light: [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: >-
+          {{ range .Alerts }}*{{ .Annotations.summary }}*
+          {{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+          {{ if .Annotations.runbook }}Runbook: `{{ .Annotations.runbook }}`{{ end }}
+          {{ end }}
+
+  - name: slack-warnings
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook_url
+        channel: "#alerts"
+        send_resolved: true
+        title: ':warning: [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: >-
+          {{ range .Alerts }}*{{ .Annotations.summary }}*
+          {{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+          {{ end }}

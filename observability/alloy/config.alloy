@@ -1,0 +1,118 @@
+// Grafana Alloy: discover every container via the Docker API, tail its logs,
+// parse the app's JSON logs and ship everything to Loki.
+//
+// Label policy (see README "Log labels and cardinality"):
+//   Indexed labels  - low, bounded cardinality only:
+//                     service, container, compose_project, level, environment
+//   Structured meta - high-cardinality fields that are still filterable in
+//                     LogQL without creating new streams:
+//                     path, method, status, request_id
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+// 1. Discover running containers.
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+// 2. Turn Docker metadata into a few stable labels.
+discovery.relabel "containers" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
+}
+
+// 3. Tail container logs.
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.containers.targets
+  relabel_rules    = discovery.relabel.containers.rules
+  refresh_interval = "15s"
+  forward_to       = [loki.process.pipeline.receiver]
+}
+
+// 4. Parse and label.
+loki.process "pipeline" {
+  forward_to = [loki.write.local.receiver]
+
+  // The app logs JSON (log/slog). Parse it properly.
+  stage.match {
+    selector = "{service=\"app\"}"
+
+    stage.json {
+      expressions = {
+        time       = "",
+        level      = "",
+        path       = "",
+        method     = "",
+        status     = "",
+        request_id = "",
+      }
+    }
+
+    // Use the app's own timestamp rather than the time Alloy read the line.
+    stage.timestamp {
+      source = "time"
+      format = "RFC3339Nano"
+    }
+
+    stage.structured_metadata {
+      values = {
+        path       = "",
+        method     = "",
+        status     = "",
+        request_id = "",
+      }
+    }
+  }
+
+  // Everything else (Prometheus, Loki, Grafana, Alloy...) logs logfmt-ish
+  // text: pull out `level=...` if present so the level filter works across
+  // the whole stack, not just the app.
+  stage.match {
+    selector = "{service!=\"app\"}"
+
+    stage.regex {
+      expression = "(?i)\\blevel=\"?(?P<level>[a-z]+)"
+    }
+  }
+
+  // Normalise INFO/info/Info -> info so one level filter works everywhere.
+  stage.template {
+    source   = "level"
+    template = "{{ ToLower .Value }}"
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+}
+
+// 5. Ship to Loki.
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  external_labels = {
+    environment = "local",
+  }
+}
