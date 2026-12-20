@@ -1,0 +1,3 @@
+# cp global.s3.tfbackend.example global.s3.tfbackend && edit
+bucket = "CHANGE-ME-devops-task-tfstate"
+region = "ap-southeast-1"
