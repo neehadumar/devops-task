@@ -1,0 +1,2 @@
+github_repository = "neehad/devops-task"
+# create_github_oidc_provider = false   # if the account already has one
