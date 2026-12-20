@@ -8,9 +8,11 @@
 # the target via GOOS/GOARCH. That makes multi-arch builds (amd64 + arm64) fast
 # because nothing runs under QEMU emulation.
 
-ARG GO_VERSION=1.27.5
-
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+# Both bases are pinned by tag *and* multi-arch index digest: the tag says what
+# it is, the digest makes the build reproducible. Dependabot (docker
+# ecosystem) bumps tag and digest together. Keep the Go version in step with
+# GO_VERSION in .github/workflows/ci.yml.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 WORKDIR /src
 
@@ -37,8 +39,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 # ---------------------------------------------------------------------------
 # :nonroot runs as uid/gid 65532 and contains CA certs, tzdata and /etc/passwd.
-# Pin to a digest for fully reproducible builds - see README "Pinning images".
-FROM gcr.io/distroless/static-debian12:nonroot AS final
+# :nonroot is a moving tag, so the digest is what actually pins it.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS final
 
 ARG VERSION=dev
 ARG COMMIT=unknown

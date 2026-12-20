@@ -261,7 +261,7 @@ There are 23 test functions (29 cases including subtests). They cover every endp
 |---|---|
 | Multi-stage, minimal | `golang:1.27.5-alpine` builds a static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`). The final image is `gcr.io/distroless/static-debian12:nonroot`: no shell, no package manager. |
 | **Final image size** | **≈ 9 MB** <!-- TODO(Neehad): replace with the number printed by `make build` --> |
-| Pinned base | Go is pinned to the patch version. For a fully reproducible build, pin both stages by digest: see [Pinning images](#pinning-images-by-digest). Dependabot proposes updates weekly. |
+| Pinned base | Both stages are pinned by tag **and** multi-arch digest (`golang:1.27.5-alpine@sha256:…`, `distroless/static-debian12:nonroot@sha256:…`). `:nonroot` is a moving tag, so the digest is what makes the build reproducible. Dependabot bumps tag and digest together weekly. See [Pinning images](#pinning-images-by-digest). |
 | Non-root | `USER 65532:65532`. Compose also sets `read_only`, `cap_drop: ALL` and `no-new-privileges`. |
 | HEALTHCHECK | `CMD ["/server","-healthcheck"]`. Distroless has no curl, so the binary probes its own `/health`. |
 | OCI labels | title, description, version, revision, created, source, licenses, authors. CI also adds labels via `docker/metadata-action`. |
@@ -271,10 +271,12 @@ There are 23 test functions (29 cases including subtests). They cover every endp
 
 #### Pinning images by digest
 
+Both `FROM` lines carry the digest of the multi-arch image index, so amd64 and arm64 builds resolve to the same pinned release. Dependabot updates them. To refresh one by hand:
+
 ```bash
 docker buildx imagetools inspect golang:1.27.5-alpine --format '{{json .Manifest.Digest}}'
 docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot --format '{{json .Manifest.Digest}}'
-# then: FROM golang:1.27.5-alpine@sha256:...  /  FROM gcr.io/distroless/static-debian12:nonroot@sha256:...
+# then replace the @sha256:... part of the matching FROM line in the Dockerfile
 ```
 
 ### docker-compose
