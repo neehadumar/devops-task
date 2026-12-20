@@ -1,0 +1,9 @@
+# Whitelist approach: ignore everything, then allow only what the build needs.
+# This keeps the build context tiny and makes it impossible to leak .env files,
+# Terraform state or credentials into an image layer by accident.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
