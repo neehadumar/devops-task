@@ -1,0 +1,31 @@
+[Unit]
+Description=Host health check (CPU, memory, disk, load)
+Documentation=https://github.com/neehad/devops-task#step-6-linux-automation-script
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/system_health.sh --quiet --json --log-file /var/log/system_health/health_log.txt
+# Exit 1 (warning) is reported but is not a unit failure; exit 2 (critical)
+# marks the unit failed so it shows up in `systemctl --failed` and node-level
+# monitoring (e.g. node_exporter's systemd collector) can alert on it.
+SuccessExitStatus=1
+# Optional Slack/Discord notification: put HEALTH_WEBHOOK_URL=... in this file (mode 0600).
+EnvironmentFile=-/etc/default/system-health
+
+# Least privilege: throwaway UID, read-only OS, private /tmp. /proc is readable
+# by any user, so no extra capabilities are needed.
+DynamicUser=yes
+LogsDirectory=system_health
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=60

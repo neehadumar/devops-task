@@ -1,0 +1,8 @@
+# /etc/cron.d/system-health - alternative to the systemd timer.
+# Runs every 5 minutes as an unprivileged user; flock -n skips a run if the
+# previous one is still going. Output (only [WARNING]/[CRITICAL] lines, thanks
+# to --quiet) is mailed to MAILTO by cron.
+MAILTO=root
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * nobody flock -n /tmp/system_health.cron.lock /usr/local/bin/system_health.sh --quiet --json --log-file /var/log/system_health/health_log.txt
