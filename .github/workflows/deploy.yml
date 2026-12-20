@@ -1,0 +1,150 @@
+# Reusable deploy: roll a given image version onto the EC2 host of one
+# environment via SSM Run Command, smoke test it from outside, and roll back
+# automatically if anything fails.
+#
+# Two layers of rollback:
+#   - on the host: deploy-app.sh health-checks the new container on localhost
+#     and restores the previous container if it isn't healthy within 40s
+#   - here: if the external smoke test fails (SG, routing, wrong version...),
+#     we invoke `deploy-app.sh --rollback` over SSM and fail the job
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        required: true
+      version:
+        description: "Image tag to deploy (e.g. 0.1.42) - also used for manual rollbacks"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: ${{ inputs.environment }} <- ${{ inputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # GitHub Environment: holds env-specific vars and, for production, the
+    # required-reviewers protection rule that acts as the manual approval gate.
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.target.outputs.url }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+      PROJECT: devops-task
+    steps:
+      - name: Validate version
+        run: |
+          [[ "$VERSION" =~ ^[A-Za-z0-9_.-]{1,128}$ ]] || { echo "::error::invalid version '$VERSION'"; exit 1; }
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-deploy-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: Find target instance
+        id: target
+        run: |
+          read -r id ip < <(aws ec2 describe-instances \
+            --filters "Name=tag:Project,Values=${PROJECT}" \
+                      "Name=tag:Environment,Values=${ENVIRONMENT}" \
+                      "Name=instance-state-name,Values=running" \
+            --query 'Reservations[].Instances[].[InstanceId,PublicIpAddress]' --output text | head -n1)
+          if [ -z "${id:-}" ]; then
+            echo "::error::no running instance tagged Project=${PROJECT}, Environment=${ENVIRONMENT}"; exit 1
+          fi
+          echo "Target: $id ($ip)"
+          echo "instance_id=$id" >> "$GITHUB_OUTPUT"
+          echo "url=http://$ip" >> "$GITHUB_OUTPUT"
+
+      - name: Write SSM helper
+        run: |
+          cat > /tmp/ssm-run.sh <<'EOF'
+          #!/usr/bin/env bash
+          # ssm-run.sh <instance-id> <command...>  - run a shell command via SSM,
+          # stream its output and exit with its status.
+          set -euo pipefail
+          instance="$1"; shift
+          cmd="$*"
+          command_id="$(aws ssm send-command \
+            --instance-ids "$instance" \
+            --document-name AWS-RunShellScript \
+            --comment "github ${GITHUB_REPOSITORY} run ${GITHUB_RUN_ID}" \
+            --timeout-seconds 300 \
+            --parameters "$(jq -cn --arg c "$cmd" '{commands: [$c], executionTimeout: ["300"]}')" \
+            --query 'Command.CommandId' --output text)"
+          echo "SSM command: $command_id"
+          for _ in $(seq 1 100); do
+            sleep 3
+            status="$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
+                       --query Status --output text 2>/dev/null || echo Pending)"
+            case "$status" in Pending|InProgress|Delayed) continue ;; esac
+            break
+          done
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text
+          echo "SSM status: $status"
+          [ "$status" = "Success" ]
+          EOF
+          chmod +x /tmp/ssm-run.sh
+
+      - name: Deploy ${{ inputs.version }} via SSM (host-side health gate + rollback)
+        id: deploy
+        run: /tmp/ssm-run.sh "${{ steps.target.outputs.instance_id }}" "/usr/local/bin/deploy-app.sh ${VERSION}"
+
+      - name: External smoke test
+        id: smoke
+        env:
+          URL: ${{ steps.target.outputs.url }}
+        run: |
+          ok=false
+          for i in $(seq 1 12); do
+            if curl -fsS -m 5 "$URL/health" > /dev/null; then ok=true; break; fi
+            echo "attempt $i: /health not ready"; sleep 5
+          done
+          $ok || { echo "::error::$URL/health never returned 200"; exit 1; }
+
+          body="$(curl -fsS -m 5 "$URL/")"
+          echo "$body"
+          running="$(jq -r .version <<<"$body")"
+          if [ "$running" != "$VERSION" ]; then
+            echo "::error::expected version $VERSION, got $running"; exit 1
+          fi
+          curl -fsS -m 5 "$URL/metrics" | grep -q '^http_requests_total' \
+            || { echo "::error::/metrics did not expose http_requests_total"; exit 1; }
+          echo "Smoke test passed: $URL is running $VERSION"
+
+      - name: Roll back to previous version
+        if: failure() && steps.deploy.outcome == 'success'
+        run: |
+          echo "::warning::Smoke test failed - rolling back ${ENVIRONMENT}"
+          /tmp/ssm-run.sh "${{ steps.target.outputs.instance_id }}" "/usr/local/bin/deploy-app.sh --rollback"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${ENVIRONMENT}: ${VERSION}"
+            echo "- Instance: \`${{ steps.target.outputs.instance_id }}\`"
+            echo "- URL: ${{ steps.target.outputs.url }}"
+            echo "- Deploy: ${{ steps.deploy.outcome }} | Smoke test: ${{ steps.smoke.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
