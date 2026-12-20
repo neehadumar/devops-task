@@ -1,0 +1,51 @@
+#!/bin/bash
+# EC2 bootstrap (cloud-init, runs once as root on first boot).
+#   1. install + harden Docker
+#   2. drop the deploy script and its config
+#   3. install the system_health.sh timer
+#   4. deploy the initial image tag, if one was given
+# Output: /var/log/cloud-init-output.log
+set -euo pipefail
+
+echo "[bootstrap] installing packages"
+dnf -y -q update --security || true
+dnf -y -q install docker jq
+
+# Docker daemon: rotate local json logs if anything ever uses that driver,
+# disable inter-container comms on the default bridge, no new privileges.
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'JSON'
+{
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "3" },
+  "icc": false,
+  "no-new-privileges": true,
+  "live-restore": true
+}
+JSON
+systemctl enable --now docker
+
+echo "[bootstrap] installing deploy script"
+install -d -m 0755 /etc/devops-task /var/lib/devops-task
+echo '${deploy_env_b64}' | base64 -d > /etc/devops-task/deploy.env
+chmod 0644 /etc/devops-task/deploy.env
+echo '${deploy_script_b64}' | base64 -d > /usr/local/bin/deploy-app.sh
+chmod 0755 /usr/local/bin/deploy-app.sh
+
+echo "[bootstrap] installing system_health.sh (every 5 min via systemd timer)"
+echo '${health_script_b64}' | base64 -d > /usr/local/bin/system_health.sh
+chmod 0755 /usr/local/bin/system_health.sh
+echo '${health_service}' | base64 -d > /etc/systemd/system/system-health.service
+echo '${health_timer}' | base64 -d > /etc/systemd/system/system-health.timer
+systemctl daemon-reload
+systemctl enable --now system-health.timer
+
+%{ if image_tag != "" ~}
+echo "[bootstrap] deploying initial image tag ${image_tag}"
+# Don't fail the boot if the image isn't pushed yet - CI will deploy later.
+/usr/local/bin/deploy-app.sh "${image_tag}" || echo "[bootstrap] initial deploy failed; waiting for CI"
+%{ else ~}
+echo "[bootstrap] no initial image tag; waiting for CI to deploy"
+%{ endif ~}
+
+echo "[bootstrap] done"
