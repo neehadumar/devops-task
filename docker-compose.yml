@@ -1,6 +1,17 @@
-# Local stack: the app on http://localhost:8080.
+# Local stack.
 #
-#   docker compose up -d --build
+#   docker compose up -d --build                          # app only
+#   docker compose --profile monitoring up -d --build     # app + observability
+#   docker compose --profile monitoring --profile demo up -d   # + traffic generator
+#
+# Setting COMPOSE_PROFILES=monitoring in .env makes a plain `docker compose up`
+# start everything (the Makefile's `make env` does this for you).
+#
+# Network layout:
+#   frontend      - normal bridge; only `app` (8080) and `grafana` (3000) publish ports
+#   observability - internal: true, no route to the outside world; every
+#                   monitoring component talks over this network only
+#   egress        - outbound only, used by Alertmanager to reach Slack
 
 name: devops-task
 
@@ -54,8 +65,224 @@ services:
         reservations:
           cpus: "0.10"
           memory: 32M
-    networks: [frontend]
+    networks: [frontend, observability]
+
+  # ---------------------------------------------------------------------------
+  # Metrics
+  # ---------------------------------------------------------------------------
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=5GB
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    networks: [observability]
+
+  alertmanager:
+    <<: *hardening
+    image: prom/alertmanager:v0.28.1
+    container_name: alertmanager
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    secrets:
+      - slack_webhook_url
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 128M}
+    networks: [observability, egress]
+
+  node-exporter:
+    <<: *hardening
+    image: prom/node-exporter:v1.9.1
+    container_name: node-exporter
+    profiles: [monitoring]
+    # Host PID namespace + read-only bind mounts of /proc, /sys and / so the
+    # exporter reports the *host's* CPU, memory and filesystems, not its own
+    # container's. No privileged mode and no capabilities are needed.
+    pid: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|nsfs|overlay|proc|pstore|securityfs|sysfs|tmpfs|tracefs)$$
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    read_only: true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64M}
+    networks: [observability]
+
+  cadvisor:
+    <<: *hardening
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    container_name: cadvisor
+    profiles: [monitoring]
+    # cAdvisor reads cgroup stats for every container and the Docker engine's
+    # metadata. `privileged` is what upstream documents as required for full
+    # cgroup v2 access and /dev/kmsg (OOM events). Every mount is read-only.
+    # See README "Host access for cAdvisor and Node Exporter".
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
+      - --disable_metrics=percpu,sched,tcp,udp,advtcp,hugetlb,referenced_memory,cpu_topology,resctrl,memory_numa
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.50", memory: 256M}
+    networks: [observability]
+
+  # ---------------------------------------------------------------------------
+  # Logs
+  # ---------------------------------------------------------------------------
+  loki:
+    <<: *hardening
+    image: grafana/loki:3.5.3
+    container_name: loki
+    profiles: [monitoring]
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    networks: [observability]
+
+  alloy:
+    <<: *hardening
+    image: grafana/alloy:v1.10.1
+    container_name: alloy
+    profiles: [monitoring]
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Needed for Docker service discovery and to stream container logs.
+      # NOTE: ":ro" stops writes to the socket *file*, not API calls - see
+      # README security notes (a socket proxy is the production answer).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+    deploy:
+      resources:
+        limits: {cpus: "0.50", memory: 256M}
+    networks: [observability]
+
+  # ---------------------------------------------------------------------------
+  # Visualisation (the only monitoring component exposed to the host)
+  # ---------------------------------------------------------------------------
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:12.1.1
+    container_name: grafana
+    profiles: [monitoring]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is not set - run `make env` or copy .env.example to .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/application.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      - prometheus
+      - loki
+    deploy:
+      resources:
+        limits: {cpus: "0.50", memory: 256M}
+    networks: [frontend, observability]
+
+  # ---------------------------------------------------------------------------
+  # Optional traffic generator so the dashboards have something to show.
+  # ~5% of requests hit /error (requires ENABLE_FAULT_ENDPOINT=true).
+  # ---------------------------------------------------------------------------
+  loadgen:
+    image: curlimages/curl:8.11.1
+    container_name: loadgen
+    profiles: [demo]
+    restart: unless-stopped
+    logging: *default-logging
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          i=$$(( $$(od -An -N1 -tu1 /dev/urandom) % 20 ))
+          if [ "$$i" -eq 0 ]; then p=/error; elif [ "$$i" -eq 1 ]; then p=/nope; else p=/; fi
+          curl -s -o /dev/null "http://app:8080$$p"
+          sleep 0.2
+        done
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [observability]
 
 networks:
   frontend:
     driver: bridge
+  observability:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  grafana-data:
+  alloy-data:
+
+secrets:
+  slack_webhook_url:
+    file: ./secrets/slack_webhook_url
