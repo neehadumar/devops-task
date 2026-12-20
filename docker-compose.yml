@@ -212,7 +212,7 @@ services:
   # ---------------------------------------------------------------------------
   grafana:
     <<: *hardening
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.4.0
     container_name: grafana
     profiles: [monitoring]
     ports:
