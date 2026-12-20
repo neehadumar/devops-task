@@ -344,10 +344,23 @@ gh variable set ECR_REPOSITORY --body devops-task
 
 ### Evidence
 
-<!-- TODO(Neehad): add screenshots after the first runs -->
-- PR checks: `docs/screenshots/ci-pr.png`
-- Release + staging deploy: `docs/screenshots/ci-release.png`, `docs/screenshots/ci-deploy-summary.png`
-- Rollback in action (push a deliberately broken commit, e.g. `/health` returning 500): `docs/screenshots/ci-rollback.png`
+**Pull requests.** Every change since the repository went to GitHub went through a PR with the five CI jobs required by branch protection. See any merged PR, e.g. [#17](https://github.com/neehadumar/devops-task/pull/17), or the [Actions tab](https://github.com/neehadumar/devops-task/actions).
+
+**Release on `main` (no AWS needed).** CI gate → version → multi-arch build → push to GHCR → Cosign sign and verify. The ECR and deploy stages are skipped until the AWS variables exist:
+
+![Release run: CI gate, version, GHCR publish green; ECR and deploys skipped](docs/screenshots/ci-release.png)
+
+The published, public package at [`ghcr.io/neehadumar/devops-task`](https://github.com/neehadumar/devops-task/pkgs/container/devops-task), with semver and `sha-` tags on the same digest and a Cosign `.sig` per release:
+
+| Package and tags | Platforms in one release |
+|---|---|
+| ![GHCR package page](docs/screenshots/ghcr-package.png) | ![linux/amd64 and linux/arm64 in the image index](docs/screenshots/ghcr-package-platforms.png) |
+
+The third "unknown/unknown" entry in the platform list is the SBOM and provenance attestation manifest, not an image.
+
+**Deploy to EC2, smoke test and rollback.**
+<!-- TODO(Neehad): add after the AWS session: ci-deploy-summary.png (staging deploy + smoke test) and ci-rollback.png (deliberately broken /health -> automatic rollback) -->
+These need the AWS stack from Step 3 and are not yet captured.
 
 ---
 
@@ -536,13 +549,15 @@ Six mandatory components plus Alertmanager, all in `docker-compose.yml` under th
 
 | Component | Image | Role |
 |---|---|---|
-| Prometheus | `prom/prometheus:v3.5.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
-| Alertmanager (bonus) | `prom/alertmanager:v0.28.1` | groups, inhibits and routes alerts to Slack |
-| Node Exporter | `prom/node-exporter:v1.9.1` | host CPU, memory, disk, network |
+| Prometheus | `prom/prometheus:v3.17.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
+| Alertmanager (bonus) | `prom/alertmanager:v0.35.1` | groups, inhibits and routes alerts to Slack |
+| Node Exporter | `prom/node-exporter:v1.13.1` | host CPU, memory, disk, network |
 | cAdvisor | `ghcr.io/google/cadvisor:v0.61.1` | per-container CPU, memory, limits, network |
-| Loki | `grafana/loki:3.5.3` | log storage (TSDB, schema v13) |
-| Grafana Alloy | `grafana/alloy:v1.10.1` | Docker service discovery → tail logs → parse → Loki |
-| Grafana | `grafana/grafana:12.1.1` | dashboards and Explore |
+| Loki | `grafana/loki:3.7.11` | log storage (TSDB, schema v13) |
+| Grafana Alloy | `grafana/alloy:v1.23.0` | Docker service discovery → tail logs → parse → Loki |
+| Grafana | `grafana/grafana:12.4.17` | dashboards and Explore |
+
+All versions are pinned in `docker-compose.yml`, which is the source of truth. Dependabot groups minor and patch bumps into one weekly PR, and CI validates every config against the new images before merge.
 
 ### Retention
 
