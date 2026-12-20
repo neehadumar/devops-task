@@ -536,13 +536,15 @@ Six mandatory components plus Alertmanager, all in `docker-compose.yml` under th
 
 | Component | Image | Role |
 |---|---|---|
-| Prometheus | `prom/prometheus:v3.5.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
-| Alertmanager (bonus) | `prom/alertmanager:v0.28.1` | groups, inhibits and routes alerts to Slack |
-| Node Exporter | `prom/node-exporter:v1.9.1` | host CPU, memory, disk, network |
+| Prometheus | `prom/prometheus:v3.17.0` | scrapes app, node-exporter, cAdvisor and the stack itself every 15 s; evaluates alert rules |
+| Alertmanager (bonus) | `prom/alertmanager:v0.35.1` | groups, inhibits and routes alerts to Slack |
+| Node Exporter | `prom/node-exporter:v1.13.1` | host CPU, memory, disk, network |
 | cAdvisor | `ghcr.io/google/cadvisor:v0.61.1` | per-container CPU, memory, limits, network |
-| Loki | `grafana/loki:3.5.3` | log storage (TSDB, schema v13) |
-| Grafana Alloy | `grafana/alloy:v1.10.1` | Docker service discovery → tail logs → parse → Loki |
-| Grafana | `grafana/grafana:12.1.1` | dashboards and Explore |
+| Loki | `grafana/loki:3.7.11` | log storage (TSDB, schema v13) |
+| Grafana Alloy | `grafana/alloy:v1.23.0` | Docker service discovery → tail logs → parse → Loki |
+| Grafana | `grafana/grafana:12.4.17` | dashboards and Explore |
+
+All versions are pinned in `docker-compose.yml`, which is the source of truth. Dependabot groups minor and patch bumps into one weekly PR, and CI validates every config against the new images before merge.
 
 ### Retention
 
