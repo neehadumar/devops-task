@@ -344,10 +344,23 @@ gh variable set ECR_REPOSITORY --body devops-task
 
 ### Evidence
 
-<!-- TODO(Neehad): add screenshots after the first runs -->
-- PR checks: `docs/screenshots/ci-pr.png`
-- Release + staging deploy: `docs/screenshots/ci-release.png`, `docs/screenshots/ci-deploy-summary.png`
-- Rollback in action (push a deliberately broken commit, e.g. `/health` returning 500): `docs/screenshots/ci-rollback.png`
+**Pull requests.** Every change since the repository went to GitHub went through a PR with the five CI jobs required by branch protection. See any merged PR, e.g. [#17](https://github.com/neehadumar/devops-task/pull/17), or the [Actions tab](https://github.com/neehadumar/devops-task/actions).
+
+**Release on `main` (no AWS needed).** CI gate → version → multi-arch build → push to GHCR → Cosign sign and verify. The ECR and deploy stages are skipped until the AWS variables exist:
+
+![Release run: CI gate, version, GHCR publish green; ECR and deploys skipped](docs/screenshots/ci-release.png)
+
+The published, public package at [`ghcr.io/neehadumar/devops-task`](https://github.com/neehadumar/devops-task/pkgs/container/devops-task), with semver and `sha-` tags on the same digest and a Cosign `.sig` per release:
+
+| Package and tags | Platforms in one release |
+|---|---|
+| ![GHCR package page](docs/screenshots/ghcr-package.png) | ![linux/amd64 and linux/arm64 in the image index](docs/screenshots/ghcr-package-platforms.png) |
+
+The third "unknown/unknown" entry in the platform list is the SBOM and provenance attestation manifest, not an image.
+
+**Deploy to EC2, smoke test and rollback.**
+<!-- TODO(Neehad): add after the AWS session: ci-deploy-summary.png (staging deploy + smoke test) and ci-rollback.png (deliberately broken /health -> automatic rollback) -->
+These need the AWS stack from Step 3 and are not yet captured.
 
 ---
 
