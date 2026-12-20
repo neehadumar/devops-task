@@ -1,0 +1,13 @@
+# k3d cluster: 1 server + 2 agents so the two replicas land on different
+# nodes. Host port 8081 -> the bundled Traefik ingress (port 80).
+#   k3d cluster create --config k8s/k3d-cluster.yaml
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: devops-task
+servers: 1
+agents: 2
+ports:
+  - port: 8081:80
+    nodeFilters:
+      - loadbalancer
