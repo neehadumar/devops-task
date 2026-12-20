@@ -1,0 +1,14 @@
+[Unit]
+Description=Run system-health.service every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# Run a missed check immediately after the machine wakes/boots.
+Persistent=true
+# Spread load if many servers share the same timer.
+RandomizedDelaySec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
