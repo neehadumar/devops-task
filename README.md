@@ -732,4 +732,4 @@ I used Claude (Anthropic) as a pair programmer. It helped scaffold files, genera
 
 ## Git workflow
 
-Each step was developed on its own branch (`feat/app`, `feat/ci`, `feat/terraform`, `feat/k8s`, `feat/observability`, `feat/health-script`, `docs/readme`) and merged through a pull request, with small conventional commits (`feat:`, `fix:`, `ci:`, `docs:`, `test:`). `main` is protected: CI must pass and a review is required.
+Each step was developed on its own branch (`feat/app`, `feat/container`, `feat/health-script`, `feat/observability`, `feat/k8s`, `feat/terraform`, `feat/ci`, `docs/readme`) as small conventional commits (`feat:`, `ci:`, `build:`, `docs:`), and merged with a merge commit. `git log --graph --oneline` shows the structure. Once the repository was on GitHub, every further change went through a pull request with the CI checks required by branch protection on `main`.
