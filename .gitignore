@@ -1,0 +1,32 @@
+# Go
+/bin/
+coverage.out
+coverage.txt
+*.test
+
+# Local secrets - never commit
+.env
+secrets/*
+!secrets/.gitkeep
+k8s/overlays/**/secrets.env
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform/global/global.s3.tfbackend
+terraform/**/terraform.tfvars
+.terraform.tfstate.lock.info
+# provider lock files ARE committed (.terraform.lock.hcl)
+
+# Health script output
+health_log.txt*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+trivy.sarif
+rendered.yaml
