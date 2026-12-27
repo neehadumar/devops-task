@@ -144,7 +144,7 @@ services:
 
   cadvisor:
     <<: *hardening
-    image: ghcr.io/google/cadvisor:v0.61.1
+    image: ghcr.io/google/cadvisor:v0.62.0
     container_name: cadvisor
     profiles: [monitoring]
     # cAdvisor reads cgroup stats for every container and the Docker engine's
@@ -216,7 +216,7 @@ services:
   # ---------------------------------------------------------------------------
   grafana:
     <<: *hardening
-    image: grafana/grafana:12.4.17
+    image: grafana/grafana:12.4.18
     container_name: grafana
     profiles: [monitoring]
     ports:
